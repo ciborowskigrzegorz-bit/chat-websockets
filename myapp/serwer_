@@ -1,0 +1,81 @@
+import asyncio
+import websockets
+import datetime
+
+rooms = {}
+history = {}
+MAX_HISTORY = 20
+
+async def notify_room(room, message, exclude_ws=None):
+    if room in rooms:
+        for ws, _ in rooms[room]:
+            if ws != exclude_ws:
+                await ws.send(message)
+
+async def handler(websocket):
+    try:
+        join_msg = await websocket.recv()
+        if ':' not in join_msg:
+            await websocket.send("ERROR: Invalid join message. Use 'username:room'")
+            return
+        username, room = join_msg.split(':', 1)
+        username = username.strip()
+        room = room.strip()
+
+        if room not in rooms:
+            rooms[room] = set()
+            history[room] = []
+
+        rooms[room].add((websocket, username))
+
+        if history[room]:
+            await websocket.send("=== Ostatnie wiadomości ===")
+            for msg in history[room]:
+                await websocket.send(msg)
+            await websocket.send("=== Koniec historii ===")
+
+        join_announce = f"[{datetime.datetime.now().strftime('%H:%M:%S')}] SYSTEM: {username} dołączył do pokoju '{room}'"
+        await notify_room(room, join_announce, exclude_ws=websocket)
+        await websocket.send(f"Witaj {username}! Jesteś w pokoju '{room}'. Napisz /quit by wyjść lub /list by zobaczyć użytkowników.")
+
+        async for message in websocket:
+            message = message.strip()
+            if message == "/quit":
+                break
+            elif message == "/list":
+                users = [u for _, u in rooms[room]]
+                await websocket.send(f"Użytkownicy w pokoju: {', '.join(users)}")
+                continue
+
+            timestamp = datetime.datetime.now().strftime('%H:%M:%S')
+            full_message = f"[{timestamp}] {username}: {message}"
+            history[room].append(full_message)
+            if len(history[room]) > MAX_HISTORY:
+                history[room].pop(0)
+
+            await notify_room(room, full_message, exclude_ws=websocket)
+
+    except websockets.exceptions.ConnectionClosed:
+        pass
+    finally:
+        if room in rooms:
+            rooms[room].discard((websocket, username))
+            leave_announce = f"[{datetime.datetime.now().strftime('%H:%M:%S')}] SYSTEM: {username} opuścił pokój '{room}'"
+            await notify_room(room, leave_announce, exclude_ws=websocket)
+            if not rooms[room]:
+                del rooms[room]
+                del history[room]
+
+async def run_server(host="localhost", port=8765):
+    server = await websockets.serve(handler, host, port)
+    actual_port = server.sockets[0].getsockname()[1]
+    print(f"Server running on ws://{host}:{actual_port}")
+    return server, actual_port
+
+async def main():
+    server = await websockets.serve(handler, "localhost", 8765)
+    print("Server running on ws://localhost:8765")
+    await server.wait_closed()
+
+if __name__ == "__main__":
+    asyncio.run(main())
